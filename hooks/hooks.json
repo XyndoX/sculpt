@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "sh -c 'h=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sculpt/usage-history.json\"; if [ ! -f \"$h\" ] || [ -n \"$(find \"$h\" -mmin +1440 2>/dev/null)\" ]; then (python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/sculpt/scripts/usage.py\" --quiet >/dev/null 2>&1 &); fi; exit 0'"
+          }
+        ]
+      }
+    ]
+  }
+}
