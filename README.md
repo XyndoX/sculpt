@@ -73,3 +73,5 @@ MIT
 ## Usage monitor
 
 `/sculpt:usage` prints a weekly table: tokens, tokens per prompt, subagent and Fable share, average main-thread context, calls over 300k context, how often the advisor was on, and runs on other quotas (one line per run in `~/.claude/sculpt/external.tsv`, written by an `ext-worker` style launcher: `time<TAB>lane<TAB>name...`). A SessionStart hook snapshots it at most once a day into `~/.claude/sculpt/usage-history.json`, so the history outlives transcript cleanup. Mark setup changes with `/sculpt:usage --mark "what changed"` and they show up next to their week.
+
+**A/B experiments.** A plugin can put each session in an arm by writing `date<TAB>session<TAB>experiment<TAB>arm<TAB>cwd` to `~/.claude/sculpt/experiments.tsv` at SessionStart. `/sculpt:usage --experiment NAME` then compares the arms per session: tokens, tokens per prompt, prompts, interrupts (Esc mid-turn), corrections (your prompts that start with "nein", "no", "stop", "undo" and the like) and your rating from `/sculpt:rate 1-5`. These are proxies, and sessions differ a lot by task, so you need about 15+ sessions per arm before a gap means anything.

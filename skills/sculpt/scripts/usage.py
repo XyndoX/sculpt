@@ -4,11 +4,13 @@
   usage.py                 print the weekly table (and update the history file)
   usage.py --quiet         only update the history file (used by the SessionStart hook)
   usage.py --mark "text"   record a setup change today, shown next to its week
+  usage.py --rate 4 ["note"]  rate the current session 1-5 (uses CLAUDE_CODE_SESSION_ID)
+  usage.py --experiment NAME   compare the arms of an A/B experiment logged in experiments.tsv
 
 History: ~/.claude/sculpt/usage-history.json keeps every week ever seen, so numbers survive
 transcript cleanup. Markers: ~/.claude/sculpt/markers.tsv (date<TAB>change).
 """
-import argparse, collections, datetime as dt, glob, json, os, sys
+import argparse, collections, datetime as dt, glob, json, os, re, sys
 
 CFG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 OUT = os.path.join(CFG, "sculpt")
@@ -157,13 +159,126 @@ def table(hist, markers, last):
               f"{fmt(r.get('advisor_tokens',0)) if r.get('advisor_tokens') else '-'} | {er} | {ch} |")
 
 
+EXP = os.path.join(OUT, "experiments.tsv")  # date, session id, experiment, arm, cwd (written by plugins at SessionStart)
+RATE = os.path.join(OUT, "ratings.tsv")     # date, session id, score 1-5, note (/sculpt:rate)
+CORRECTION = re.compile(r"^\s*(nein\b|no\b|nope|falsch|wrong|stop\b|stopp|halt\b|nicht so|das ist nicht|that's not|thats not|undo|revert|zurück|rückgängig|doch nicht|again\b|nochmal)", re.I)
+
+
+def session_metrics(sid):
+    """Tokens, prompts, interrupts and corrections of one session incl. its subagents (deduped by message id)."""
+    files = glob.glob(os.path.join(CFG, "projects", "*", sid + ".jsonl")) + \
+        glob.glob(os.path.join(CFG, "projects", "*", sid, "**", "*.jsonl"), recursive=True)
+    m, seen = collections.Counter(), set()
+    for f in files:
+        sub = "/subagents/" in f
+        for line in open(f, errors="ignore"):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("type") == "user" and not sub:
+                c = (d.get("message") or {}).get("content")
+                text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict)) if isinstance(c, list) else ""
+                if "[Request interrupted" in text:
+                    m["interrupts"] += 1
+                elif human_prompt(d):
+                    m["prompts"] += 1
+                    m["corrections"] += bool(CORRECTION.match(text))
+                continue
+            if d.get("type") != "assistant":
+                continue
+            msg = d.get("message") or {}
+            u = msg.get("usage") or {}
+            key = msg.get("id") or (d.get("requestId"), d.get("uuid"))
+            if not u or key in seen:
+                continue
+            seen.add(key)
+            tot = sum(u.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
+            m["tokens"] += tot
+            m["calls"] += 1
+    return m
+
+
+assert CORRECTION.match("Nein, anders") and CORRECTION.match("stop") and not CORRECTION.match("note this")
+
+
+def median(xs):
+    xs = sorted(xs)
+    if not xs:
+        return 0
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
+
+
+assert median([3, 1, 2]) == 2 and median([1, 2, 3, 4]) == 2.5 and median([]) == 0
+
+
+def arms(experiment):
+    out = {}
+    if os.path.exists(EXP):
+        for line in open(EXP):
+            f = line.rstrip("\n").split("\t")
+            if len(f) >= 4 and f[2] == experiment:
+                out[f[1]] = f[3]
+    return out
+
+
+def experiment_report(experiment):
+    sessions = arms(experiment)
+    if not sessions:
+        print(f"No sessions logged for experiment '{experiment}' yet ({EXP}).")
+        return
+    ratings = {}
+    if os.path.exists(RATE):
+        for line in open(RATE):
+            f = line.rstrip("\n").split("\t")
+            if len(f) >= 3 and f[2].isdigit():
+                ratings[f[1]] = int(f[2])
+    per = collections.defaultdict(list)
+    for sid, arm in sessions.items():
+        mt = session_metrics(sid)
+        if mt["prompts"]:  # skip sessions that never got a real prompt (e.g. headless one-offs)
+            per[arm].append((sid, mt))
+    print(f"Experiment '{experiment}': sessions with at least one prompt, per arm (medians; rates per prompt)\n")
+    print("| Arm | Sessions | Tokens/session | Tokens/prompt | Prompts/session | Interrupts/prompt | Corrections/prompt | Rating (n) |")
+    print("|---|---|---|---|---|---|---|---|")
+    for arm in sorted(per):
+        rows = per[arm]
+        tps = [mt["tokens"] / mt["prompts"] for _, mt in rows]
+        rs = [ratings[s] for s, _ in rows if s in ratings]
+        ip = sum(mt["interrupts"] for _, mt in rows) / max(1, sum(mt["prompts"] for _, mt in rows))
+        cp = sum(mt["corrections"] for _, mt in rows) / max(1, sum(mt["prompts"] for _, mt in rows))
+        rtxt = f"{sum(rs) / len(rs):.1f} ({len(rs)})" if rs else "-"
+        print(f"| {arm} | {len(rows)} | {fmt(median([mt['tokens'] for _, mt in rows]))} | {fmt(median(tps))} | "
+              f"{median([mt['prompts'] for _, mt in rows]):.0f} | {ip:.2f} | {cp:.2f} | {rtxt} |")
+    small = [a for a in per if len(per[a]) < 15]
+    print("\nCorrections = your prompts starting with nein/no/falsch/stop/undo/nochmal and the like; interrupts = Esc mid-turn. "
+          "Lower is better for both; a higher rating is better.")
+    if small or len(per) < 2:
+        print(f"Too few sessions to judge yet ({', '.join(f'{a}: {len(per[a])}' for a in sorted(per))}); aim for 15+ per arm. "
+              "Sessions differ a lot by task, so trust only large, consistent gaps.")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--weeks", type=int, default=8)
     ap.add_argument("--mark")
+    ap.add_argument("--rate", nargs="+")
+    ap.add_argument("--experiment")
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
+    if a.rate:
+        sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+        if not sid or not a.rate[0].isdigit() or not 1 <= int(a.rate[0]) <= 5:
+            sys.exit("usage: --rate 1-5 [note], from inside a Claude Code session")
+        with open(RATE, "a") as fh:
+            fh.write(f"{dt.date.today().isoformat()}\t{sid}\t{a.rate[0]}\t{' '.join(a.rate[1:])}\n")
+        print(f"rated this session {a.rate[0]}/5")
+        return
+    if a.experiment:
+        experiment_report(a.experiment)
+        return
     if a.mark:
         with open(MARK, "a") as fh:
             fh.write(f"{dt.date.today().isoformat()}\t{a.mark}\n")
