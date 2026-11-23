@@ -72,4 +72,4 @@ MIT
 
 ## Usage monitor
 
-`/sculpt:usage` prints a weekly table: tokens, tokens per prompt, subagent and Fable share, average main-thread context, calls over 300k context, and how often the advisor was on. A SessionStart hook snapshots it at most once a day into `~/.claude/sculpt/usage-history.json`, so the history outlives transcript cleanup. Mark setup changes with `/sculpt:usage --mark "what changed"` and they show up next to their week.
+`/sculpt:usage` prints a weekly table: tokens, tokens per prompt, subagent and Fable share, average main-thread context, calls over 300k context, how often the advisor was on, and runs on other quotas (one line per run in `~/.claude/sculpt/external.tsv`, written by an `ext-worker` style launcher: `time<TAB>lane<TAB>name...`). A SessionStart hook snapshots it at most once a day into `~/.claude/sculpt/usage-history.json`, so the history outlives transcript cleanup. Mark setup changes with `/sculpt:usage --mark "what changed"` and they show up next to their week.

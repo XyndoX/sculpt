@@ -14,6 +14,7 @@ CFG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 OUT = os.path.join(CFG, "sculpt")
 HIST = os.path.join(OUT, "usage-history.json")
 MARK = os.path.join(OUT, "markers.tsv")
+EXT = os.path.join(OUT, "external.tsv")  # one line per ext-worker run: time, lane, name, repo, secs, rc, report bytes
 FAMILIES = ("fable", "opus", "sonnet", "haiku")
 
 
@@ -115,10 +116,33 @@ def fmt(n):
     return f"{n/1e9:.2f}B" if n >= 1e9 else f"{n/1e6:.0f}M" if n >= 1e6 else f"{n/1e3:.0f}k"
 
 
+def ext_runs(path=EXT):
+    """Week -> {lane: runs} from the ext-worker log (work done outside the Claude quota)."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    for line in open(path):
+        f = line.rstrip("\n").split("\t")
+        if len(f) < 2 or len(f[0]) < 10:
+            continue
+        wk = dt.date.fromisoformat(f[0][:10]).strftime("%G-W%V")
+        out.setdefault(wk, {}).setdefault(f[1], 0)
+        out[wk][f[1]] += 1
+    return out
+
+
+_t = os.path.join(OUT, ".ext-selftest.tsv") if os.path.isdir(OUT) else None
+if _t:
+    open(_t, "w").write("2026-11-23T12:00:00\tgemini\ta\n2026-11-24T08:00:00\tgemini\tb\n2026-11-16T09:00:00\tcodex\tc\nbad\n")
+    assert ext_runs(_t) == {"2026-W48": {"gemini": 2}, "2026-W47": {"codex": 1}}
+    os.remove(_t)
+
+
 def table(hist, markers, last):
+    ext = ext_runs()
     rows = sorted(hist.items())[-last:]
-    print("| Week | Sessions | Prompts | Calls | Tokens | Tokens/prompt | Subagent % | Fable % | Avg main ctx | Calls >300k | Advisor on % | Advisor tok | Setup changes |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| Week | Sessions | Prompts | Calls | Tokens | Tokens/prompt | Subagent % | Fable % | Avg main ctx | Calls >300k | Advisor on % | Advisor tok | External runs | Setup changes |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for wk, r in rows:
         if not r.get("calls"):
             continue
@@ -126,10 +150,11 @@ def table(hist, markers, last):
         p = r.get("prompts", 0)
         mc = r.get("main_calls", 0) or 1
         ch = "; ".join(c for d, c in markers if dt.date.fromisoformat(d).strftime("%G-W%V") == wk)
+        er = ", ".join(f"{k} {v}" for k, v in sorted(ext.get(wk, {}).items())) or "-"
         print(f"| {wk} | {r.get('sessions',0)} | {p} | {r.get('calls',0):,} | {fmt(r.get('tokens',0))} | "
               f"{fmt(r.get('tokens',0)/p) if p else '-'} | {100*r.get('sub_tokens',0)/t:.0f}% | {100*r.get('tok_fable',0)/t:.0f}% | "
               f"{fmt(r.get('main_ctx',0)/mc)} | {r.get('big_ctx_calls',0)} | {100*r.get('advisor_calls',0)/max(1,r.get('calls',0)):.0f}% | "
-              f"{fmt(r.get('advisor_tokens',0)) if r.get('advisor_tokens') else '-'} | {ch} |")
+              f"{fmt(r.get('advisor_tokens',0)) if r.get('advisor_tokens') else '-'} | {er} | {ch} |")
 
 
 def main():
