@@ -6,7 +6,7 @@ Run `python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/sculpt/scripts/usage.py" $ARGUMENT
 
 If it was a `--mark`, just confirm.
 
-If it was `--experiment NAME`: below the table, say in at most five lines which arm looks better on tokens per prompt, interrupts, corrections and rating, and whether the gap is large enough to trust given the session counts. If the experiment has its own funnel (`abzweig stats` for abzweig), run it too and add one line on the keep rate and kept-and-done. Recommend keep, drop or keep measuring.
+If it was `--experiment NAME`: below the table, say in at most five lines which arm looks better on tokens per prompt, interrupts, corrections and rating, and whether the gap is large enough to trust given the session counts. If the experiment has its own funnel (`sidequest stats` for sidequest), run it too and add one line on the keep rate and kept-and-done. Recommend keep, drop or keep measuring.
 
 Otherwise add at most five lines below the table:
 - the trend in **tokens per prompt** and **total tokens** since the most recent setup change (the "Setup changes" column), naming the weeks you compare;
