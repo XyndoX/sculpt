@@ -5,7 +5,8 @@
   usage.py --quiet         only update the history file (used by the SessionStart hook)
   usage.py --mark "text"   record a setup change today, shown next to its week
   usage.py --rate 4 ["note"]  rate the current session 1-5 (uses CLAUDE_CODE_SESSION_ID)
-  usage.py --experiment NAME   compare the arms of an A/B experiment logged in experiments.tsv
+  usage.py --experiment NAME [--min-prompts N] [--no-workers] [--by-project]
+                           compare the arms of an A/B experiment logged in experiments.tsv
 
 History: ~/.claude/sculpt/usage-history.json keeps every week ever seen, so numbers survive
 transcript cleanup. Markers: ~/.claude/sculpt/markers.tsv (date<TAB>change).
@@ -213,17 +214,30 @@ def median(xs):
 assert median([3, 1, 2]) == 2 and median([1, 2, 3, 4]) == 2.5 and median([]) == 0
 
 
+# Sessions that are not a person working: worktree workers, temp dirs, apps that run Claude Code themselves (Smithy).
+WORKER = re.compile(r"/\.inception/wt/|^/private/tmp/|^/tmp/|/Library/Application Support/")
+
+
+def project_of(cwd):
+    m = re.search(r"/Projects/([^/]+)", cwd) or re.search(r"Application Support/([^/]+)", cwd) or re.search(r" Local/[^/]+/([^/]+)", cwd)
+    return m.group(1) if m else (os.path.basename(cwd.rstrip("/")) or "?")
+
+
+assert WORKER.search("/U/c/Library/Application Support/@smithy/x") and not WORKER.search("/U/c/Projects/x") and project_of("/U/P Local/Projects/Smithy/a") == "Smithy"
+
+
 def arms(experiment):
+    """session id -> (arm, cwd)"""
     out = {}
     if os.path.exists(EXP):
         for line in open(EXP):
             f = line.rstrip("\n").split("\t")
             if len(f) >= 4 and f[2] == experiment:
-                out[f[1]] = f[3]
+                out[f[1]] = (f[3], f[4] if len(f) > 4 else "")
     return out
 
 
-def experiment_report(experiment):
+def experiment_report(experiment, min_prompts=1, no_workers=False, by_project=False):
     sessions = arms(experiment)
     if not sessions:
         print(f"No sessions logged for experiment '{experiment}' yet ({EXP}).")
@@ -234,12 +248,18 @@ def experiment_report(experiment):
             f = line.rstrip("\n").split("\t")
             if len(f) >= 3 and f[2].isdigit():
                 ratings[f[1]] = int(f[2])
-    per = collections.defaultdict(list)
-    for sid, arm in sessions.items():
+    per, proj = collections.defaultdict(list), collections.defaultdict(collections.Counter)
+    skipped = 0
+    for sid, (arm, cwd) in sessions.items():
+        if no_workers and WORKER.search(cwd):
+            skipped += 1
+            continue
         mt = session_metrics(sid)
-        if mt["prompts"]:  # skip sessions that never got a real prompt (e.g. headless one-offs)
+        if mt["prompts"] >= max(1, min_prompts):  # skip sessions that never got a real prompt (e.g. headless one-offs)
             per[arm].append((sid, mt))
-    print(f"Experiment '{experiment}': sessions with at least one prompt, per arm (medians; rates per prompt)\n")
+            proj[project_of(cwd)][arm] += 1
+    print(f"Experiment '{experiment}': sessions with at least {max(1, min_prompts)} prompt(s)"
+          + (f", {skipped} worker/app sessions left out" if no_workers else "") + ", per arm (medians; rates per prompt)\n")
     print("| Arm | Sessions | Tokens/session | Tokens/prompt | Prompts/session | Interrupts/prompt | Corrections/prompt | Rating (n) |")
     print("|---|---|---|---|---|---|---|---|")
     for arm in sorted(per):
@@ -251,6 +271,10 @@ def experiment_report(experiment):
         rtxt = f"{sum(rs) / len(rs):.1f} ({len(rs)})" if rs else "-"
         print(f"| {arm} | {len(rows)} | {fmt(median([mt['tokens'] for _, mt in rows]))} | {fmt(median(tps))} | "
               f"{median([mt['prompts'] for _, mt in rows]):.0f} | {ip:.2f} | {cp:.2f} | {rtxt} |")
+    if by_project:
+        print("\n| Project | " + " | ".join(sorted(per)) + " |\n|---|" + "---|" * len(per))
+        for p, c in sorted(proj.items(), key=lambda x: -sum(x[1].values())):
+            print(f"| {p} | " + " | ".join(str(c[a]) for a in sorted(per)) + " |")
     small = [a for a in per if len(per[a]) < 15]
     print("\nCorrections = your prompts starting with nein/no/falsch/stop/undo/nochmal and the like; interrupts = Esc mid-turn. "
           "Lower is better for both; a higher rating is better.")
@@ -266,6 +290,9 @@ def main():
     ap.add_argument("--mark")
     ap.add_argument("--rate", nargs="+")
     ap.add_argument("--experiment")
+    ap.add_argument("--min-prompts", type=int, default=1)
+    ap.add_argument("--no-workers", action="store_true", help="leave out worktree workers, temp dirs and app-run sessions")
+    ap.add_argument("--by-project", action="store_true")
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     if a.rate:
@@ -277,7 +304,7 @@ def main():
         print(f"rated this session {a.rate[0]}/5")
         return
     if a.experiment:
-        experiment_report(a.experiment)
+        experiment_report(a.experiment, a.min_prompts, a.no_workers, a.by_project)
         return
     if a.mark:
         with open(MARK, "a") as fh:
